@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
+use std::fs;
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossterm::{
@@ -56,6 +58,7 @@ struct Game {
     food: Pos,
     score: u32,
     best: u32,
+    record: u32, // high score when this round started
     state: State,
 }
 
@@ -73,6 +76,7 @@ impl Game {
             food: Pos { x: 0, y: 0 },
             score: 0,
             best,
+            record: best,
             state: State::Running,
         };
         g.place_food();
@@ -179,6 +183,34 @@ impl Game {
     }
 }
 
+/// Where the high score is kept: `$SNAKE_HIGHSCORE_FILE` if set, otherwise
+/// `snake/highscore` in the platform's data directory.
+fn highscore_path() -> Option<PathBuf> {
+    match std::env::var_os("SNAKE_HIGHSCORE_FILE") {
+        Some(p) if !p.is_empty() => Some(PathBuf::from(p)),
+        _ => dirs::data_dir().map(|d| d.join("snake").join("highscore")),
+    }
+}
+
+/// Reads the saved high score; a missing or unreadable file counts as 0.
+fn load_highscore(path: &Path) -> u32 {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Saves the high score, writing to a temporary file first so a crash can't
+/// leave a half-written file behind.
+fn save_highscore(path: &Path, score: u32) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, format!("{score}\n"))?;
+    fs::rename(&tmp, path)
+}
+
 /// Restores the terminal even if the game panics.
 struct TerminalGuard;
 
@@ -254,15 +286,12 @@ fn draw(out: &mut impl Write, g: &Game) -> io::Result<()> {
         queue!(out, cell(p), SetForegroundColor(color), Print(glyph))?;
     }
 
-    let msg = match g.state {
-        State::Running => "arrows/WASD: move  p: pause  q: quit",
-        State::Paused => "PAUSED - press p to resume",
-        State::GameOver => "GAME OVER - r: restart  q: quit",
-    };
-    let color = if g.state == State::GameOver {
-        Color::Red
-    } else {
-        Color::Grey
+    let new_record = g.score > g.record;
+    let (msg, color) = match g.state {
+        State::Running => ("arrows/WASD: move  p: pause  q: quit", Color::Grey),
+        State::Paused => ("PAUSED - press p to resume", Color::Grey),
+        State::GameOver if new_record => ("NEW HIGH SCORE! - r: restart  q: quit", Color::Yellow),
+        State::GameOver => ("GAME OVER - r: restart  q: quit", Color::Red),
     };
     queue!(
         out,
@@ -285,9 +314,23 @@ fn main() -> io::Result<()> {
         std::process::exit(1);
     }
 
-    let _guard = TerminalGuard::new()?;
+    let path = highscore_path();
+    let mut saved = path.as_deref().map(load_highscore).unwrap_or(0);
+    let mut save_error = None;
+    let mut game = Game::new(w, h, saved);
+    let mut save = |best: u32| {
+        if best > saved
+            && let Some(path) = &path
+        {
+            match save_highscore(path, best) {
+                Ok(()) => saved = best,
+                Err(e) => save_error = Some(format!("{}: {e}", path.display())),
+            }
+        }
+    };
+
+    let guard = TerminalGuard::new()?;
     let mut out = io::stdout();
-    let mut game = Game::new(w, h, 0);
     let mut last_tick = Instant::now();
 
     loop {
@@ -346,7 +389,16 @@ fn main() -> io::Result<()> {
         if last_tick.elapsed() >= tick {
             game.step();
             last_tick = Instant::now();
+            if game.state == State::GameOver {
+                save(game.best);
+            }
         }
+    }
+    // Also keep a record set in a round that was quit before it ended.
+    save(game.best);
+    drop(guard);
+    if let Some(err) = save_error {
+        eprintln!("warning: could not save high score to {err}");
     }
     Ok(())
 }
@@ -415,5 +467,17 @@ mod tests {
         assert_eq!((g.width, g.height), (10, 8));
         assert!(g.snake.iter().all(|p| p.x < 10 && p.y < 8));
         assert_eq!(g.best, 7);
+    }
+
+    #[test]
+    fn highscore_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("snake-test-{}", std::process::id()));
+        let path = dir.join("nested").join("highscore");
+        assert_eq!(load_highscore(&path), 0);
+        save_highscore(&path, 42).unwrap();
+        assert_eq!(load_highscore(&path), 42);
+        fs::write(&path, "garbage").unwrap();
+        assert_eq!(load_highscore(&path), 0);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

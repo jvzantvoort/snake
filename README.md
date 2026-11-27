@@ -13,6 +13,7 @@ A classic Snake game for the terminal, written in Rust.
 
 - Board fills the whole terminal and adapts when the window is resized
 - Speed increases as your score goes up
+- High score is saved between runs
 - Buffered input, so quick turns aren't lost
 - Works on Linux, macOS and Windows (via [crossterm](https://crates.io/crates/crossterm))
 
@@ -35,6 +36,19 @@ The terminal must be at least 22×12 characters.
 | `p` / Space                | Pause / resume       |
 | `r`                        | Restart after losing |
 | `q` / Esc / Ctrl-C         | Quit                 |
+
+## High score
+
+The best score is saved to a `snake/highscore` file in your data directory:
+
+| OS      | Location                                                 |
+| ------- | -------------------------------------------------------- |
+| Linux   | `$XDG_DATA_HOME/snake/highscore` (`~/.local/share/...`)  |
+| macOS   | `~/Library/Application Support/snake/highscore`          |
+| Windows | `%APPDATA%\snake\highscore`                               |
+
+Set `SNAKE_HIGHSCORE_FILE` to use a different file. Delete the file to reset
+the high score.
 
 ## Releasing
 
