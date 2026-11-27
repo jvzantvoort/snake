@@ -10,8 +10,6 @@ use crossterm::{
     terminal::{self, ClearType},
 };
 
-const MAX_WIDTH: u16 = 40;
-const MAX_HEIGHT: u16 = 20;
 const MIN_WIDTH: u16 = 10;
 const MIN_HEIGHT: u16 = 8;
 const START_TICK_MS: u64 = 150;
@@ -116,16 +114,32 @@ impl Game {
         }
         let head = self.snake[0];
         let next = match self.dir {
-            Dir::Up if head.y > 0 => Pos { x: head.x, y: head.y - 1 },
-            Dir::Down if head.y + 1 < self.height => Pos { x: head.x, y: head.y + 1 },
-            Dir::Left if head.x > 0 => Pos { x: head.x - 1, y: head.y },
-            Dir::Right if head.x + 1 < self.width => Pos { x: head.x + 1, y: head.y },
+            Dir::Up if head.y > 0 => Pos {
+                x: head.x,
+                y: head.y - 1,
+            },
+            Dir::Down if head.y + 1 < self.height => Pos {
+                x: head.x,
+                y: head.y + 1,
+            },
+            Dir::Left if head.x > 0 => Pos {
+                x: head.x - 1,
+                y: head.y,
+            },
+            Dir::Right if head.x + 1 < self.width => Pos {
+                x: head.x + 1,
+                y: head.y,
+            },
             _ => return self.die(),
         };
 
         let eating = next == self.food;
         // The tail moves out of the way this tick unless we're growing.
-        let body_len = if eating { self.snake.len() } else { self.snake.len() - 1 };
+        let body_len = if eating {
+            self.snake.len()
+        } else {
+            self.snake.len() - 1
+        };
         if self.snake.iter().take(body_len).any(|&p| p == next) {
             return self.die();
         }
@@ -137,6 +151,26 @@ impl Game {
             self.place_food();
         } else {
             self.snake.pop_back();
+        }
+    }
+
+    /// Adapts the board to a new terminal size. Keeps the current game if the
+    /// snake still fits, otherwise starts a fresh one.
+    fn resize(&mut self, width: u16, height: u16) {
+        let width = width.max(MIN_WIDTH);
+        let height = height.max(MIN_HEIGHT);
+        if self.snake.iter().any(|p| p.x >= width || p.y >= height) {
+            *self = Game::new(width, height, self.best);
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        if self.food.x >= width || self.food.y >= height {
+            self.place_food();
+        }
+        // Give the player a moment to see the new layout before moving on.
+        if self.state == State::Running {
+            self.state = State::Paused;
         }
     }
 
@@ -158,7 +192,12 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = execute!(io::stdout(), ResetColor, cursor::Show, terminal::LeaveAlternateScreen);
+        let _ = execute!(
+            io::stdout(),
+            ResetColor,
+            cursor::Show,
+            terminal::LeaveAlternateScreen
+        );
         let _ = terminal::disable_raw_mode();
     }
 }
@@ -166,8 +205,8 @@ impl Drop for TerminalGuard {
 fn board_size() -> io::Result<(u16, u16)> {
     let (cols, rows) = terminal::size()?;
     // Each cell is 2 columns wide; leave room for the border and status lines.
-    let w = ((cols.saturating_sub(2)) / 2).min(MAX_WIDTH);
-    let h = rows.saturating_sub(4).min(MAX_HEIGHT);
+    let w = cols.saturating_sub(2) / 2;
+    let h = rows.saturating_sub(4);
     Ok((w, h))
 }
 
@@ -200,7 +239,12 @@ fn draw(out: &mut impl Write, g: &Game) -> io::Result<()> {
 
     let cell = |p: Pos| cursor::MoveTo(p.x * 2 + 1, p.y + 2);
 
-    queue!(out, cell(g.food), SetForegroundColor(Color::Red), Print("●"))?;
+    queue!(
+        out,
+        cell(g.food),
+        SetForegroundColor(Color::Red),
+        Print("██")
+    )?;
     for (i, &p) in g.snake.iter().enumerate() {
         let (color, glyph) = if i == 0 {
             (Color::Yellow, "██")
@@ -215,7 +259,11 @@ fn draw(out: &mut impl Write, g: &Game) -> io::Result<()> {
         State::Paused => "PAUSED - press p to resume",
         State::GameOver => "GAME OVER - r: restart  q: quit",
     };
-    let color = if g.state == State::GameOver { Color::Red } else { Color::Grey };
+    let color = if g.state == State::GameOver {
+        Color::Red
+    } else {
+        Color::Grey
+    };
     queue!(
         out,
         cursor::MoveTo(0, g.height + 3),
@@ -247,36 +295,53 @@ fn main() -> io::Result<()> {
 
         let tick = Duration::from_millis(game.tick_ms());
         let timeout = tick.saturating_sub(last_tick.elapsed());
-        if event::poll(timeout)?
-            && let Event::Key(KeyEvent { code, modifiers, kind, .. }) = event::read()? {
-                if kind == KeyEventKind::Release {
-                    continue;
+        if event::poll(timeout)? {
+            match event::read()? {
+                Event::Resize(..) => {
+                    let (w, h) = board_size()?;
+                    game.resize(w, h);
                 }
-                match code {
-                    KeyCode::Char('q') | KeyCode::Esc => break,
-                    KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => break,
-                    KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('k') => game.turn(Dir::Up),
-                    KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('j') => game.turn(Dir::Down),
-                    KeyCode::Left | KeyCode::Char('a') | KeyCode::Char('h') => game.turn(Dir::Left),
-                    KeyCode::Right | KeyCode::Char('d') | KeyCode::Char('l') => {
-                        game.turn(Dir::Right)
+                Event::Key(KeyEvent {
+                    code,
+                    modifiers,
+                    kind,
+                    ..
+                }) => {
+                    if kind == KeyEventKind::Release {
+                        continue;
                     }
-                    KeyCode::Char('p') | KeyCode::Char(' ') => {
-                        game.state = match game.state {
-                            State::Running => State::Paused,
-                            State::Paused => State::Running,
-                            State::GameOver => State::GameOver,
-                        };
+                    match code {
+                        KeyCode::Char('q') | KeyCode::Esc => break,
+                        KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => break,
+                        KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('k') => game.turn(Dir::Up),
+                        KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('j') => {
+                            game.turn(Dir::Down)
+                        }
+                        KeyCode::Left | KeyCode::Char('a') | KeyCode::Char('h') => {
+                            game.turn(Dir::Left)
+                        }
+                        KeyCode::Right | KeyCode::Char('d') | KeyCode::Char('l') => {
+                            game.turn(Dir::Right)
+                        }
+                        KeyCode::Char('p') | KeyCode::Char(' ') => {
+                            game.state = match game.state {
+                                State::Running => State::Paused,
+                                State::Paused => State::Running,
+                                State::GameOver => State::GameOver,
+                            };
+                        }
+                        KeyCode::Char('r') if game.state == State::GameOver => {
+                            let (w, h) = board_size()?;
+                            let (w, h) = (w.max(MIN_WIDTH), h.max(MIN_HEIGHT));
+                            game = Game::new(w, h, game.best);
+                            last_tick = Instant::now();
+                        }
+                        _ => {}
                     }
-                    KeyCode::Char('r') if game.state == State::GameOver => {
-                        let (w, h) = board_size()?;
-                        let (w, h) = (w.max(MIN_WIDTH), h.max(MIN_HEIGHT));
-                        game = Game::new(w, h, game.best);
-                        last_tick = Instant::now();
-                    }
-                    _ => {}
                 }
+                _ => {}
             }
+        }
 
         if last_tick.elapsed() >= tick {
             game.step();
@@ -294,7 +359,10 @@ mod tests {
     fn moves_and_grows() {
         let mut g = Game::new(20, 10, 0);
         let head = g.snake[0];
-        g.food = Pos { x: head.x + 1, y: head.y };
+        g.food = Pos {
+            x: head.x + 1,
+            y: head.y,
+        };
         g.step();
         assert_eq!(g.snake.len(), 4);
         assert_eq!(g.score, 1);
@@ -334,5 +402,18 @@ mod tests {
         g.turn(Dir::Right);
         g.step();
         assert!(g.state == State::Running);
+    }
+
+    #[test]
+    fn resize_keeps_or_restarts() {
+        let mut g = Game::new(40, 20, 7);
+        g.resize(60, 30);
+        assert_eq!((g.width, g.height), (60, 30));
+        assert_eq!(g.snake.len(), 3);
+        // Shrinking below the snake's position starts a new game, keeping the best score.
+        g.resize(10, 8);
+        assert_eq!((g.width, g.height), (10, 8));
+        assert!(g.snake.iter().all(|p| p.x < 10 && p.y < 8));
+        assert_eq!(g.best, 7);
     }
 }
